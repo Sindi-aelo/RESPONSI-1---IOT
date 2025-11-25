@@ -1,0 +1,118 @@
+#include <Arduino.h>
+#include <DHT.h>
+#include <WiFi.h>
+
+//
+// User config
+//
+const char* ssid     = "NAMA_WIFI";
+const char* password = "PASSWORD_WIFI";
+
+#define DHTPIN 4          // DHT22 data pin (GPIO4)
+#define DHTTYPE DHT22
+
+const int LM35_PIN = 34;  // ADC pin for LM35 (use ADC1 pins: 32..39)
+const unsigned long PRINT_INTERVAL_MS = 2000;
+const unsigned long RECONNECT_INTERVAL_MS = 5000;
+
+DHT dht(DHTPIN, DHTTYPE);
+unsigned long lastPrint = 0;
+unsigned long lastReconnectAttempt = 0;
+
+void setup() {
+  Serial.begin(115200);
+  delay(100);
+  Serial.println("\n=== ESP32 DHT22 + LM35 (Simple) ===");
+
+  // DHT init
+  dht.begin();
+
+  // ADC attenuation: allow reading up to ~3.3V (11dB)
+  analogSetPinAttenuation(LM35_PIN, ADC_11db); // LM35 up to ~3.3V
+
+  // Start WiFi
+  WiFi.mode(WIFI_STA);
+  wifiConnect();
+}
+
+void wifiConnect() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  Serial.printf("Connecting to WiFi '%s' ...\n", ssid);
+  WiFi.begin(ssid, password);
+  lastReconnectAttempt = millis();
+}
+
+String wifiStatusToString(wl_status_t s) {
+  switch(s) {
+    case WL_IDLE_STATUS: return "IDLE";
+    case WL_NO_SSID_AVAIL: return "NO_SSID_AVAILABLE";
+    case WL_SCAN_COMPLETED: return "SCAN_COMPLETED";
+    case WL_CONNECTED: return "CONNECTED";
+    case WL_CONNECT_FAILED: return "CONNECT_FAILED";
+    case WL_CONNECTION_LOST: return "CONNECTION_LOST";
+    case WL_DISCONNECTED: return "DISCONNECTED";
+    default: return "UNKNOWN";
+  }
+}
+
+float readLM35C() {
+  // ESP32 ADC: 12-bit -> 0..4095
+  int raw = analogRead(LM35_PIN);
+  float vRef = 3.3;           // asumsi 3.3V (kalibrasi lebih akurat jika perlu)
+  float adcMax = 4095.0;
+  float voltage = (raw / adcMax) * vRef; // volt
+  float tempC = voltage / 0.01; // LM35: 10 mV per °C
+  return tempC;
+}
+
+void printWifiInfo() {
+  wl_status_t st = WiFi.status();
+  Serial.print("WiFi status: "); Serial.println(wifiStatusToString(st));
+  if (st == WL_CONNECTED) {
+    Serial.print("IP: "); Serial.println(WiFi.localIP());
+    Serial.print("RSSI: "); Serial.print(WiFi.RSSI()); Serial.println(" dBm");
+  }
+}
+
+void loop() {
+  // Automatic reconnect logic
+  if (WiFi.status() != WL_CONNECTED) {
+    if (millis() - lastReconnectAttempt >= RECONNECT_INTERVAL_MS) {
+      Serial.println("WiFi not connected. Trying to reconnect...");
+      wifiConnect();
+    }
+  }
+
+  // Periodic reading + print
+  if (millis() - lastPrint >= PRINT_INTERVAL_MS) {
+    lastPrint = millis();
+
+    // Read DHT22
+    float humidity = dht.readHumidity();
+    float tempDHT = dht.readTemperature(); // Celsius
+
+    if (isnan(humidity) || isnan(tempDHT)) {
+      Serial.println("ERROR: gagal membaca DHT22");
+    } else {
+      Serial.print("DHT22 -> Temp: ");
+      Serial.print(tempDHT, 2);
+      Serial.print(" °C  |  Humidity: ");
+      Serial.print(humidity, 2);
+      Serial.println(" %");
+    }
+
+    // Read LM35
+    float tempLM35 = readLM35C();
+    Serial.print("LM35  -> Temp analog: ");
+    Serial.print(tempLM35, 2);
+    Serial.println(" °C");
+
+    // WiFi info
+    printWifiInfo();
+
+    Serial.println("-------------------------------");
+  }
+
+  // allow background tasks
+  delay(10);
+}
